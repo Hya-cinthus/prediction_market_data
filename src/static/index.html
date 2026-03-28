@@ -1,0 +1,1374 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Prediction Market Data</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <script src="https://cdn.plot.ly/plotly-basic-2.35.2.min.js"></script>
+  <script src="/ui/js/api.js"></script>
+  <script src="/ui/js/app.js"></script>
+  <script defer src="https://cdn.jsdelivr.net/npm/alpinejs@3.13.5/dist/cdn.min.js"></script>
+  <style type="text/tailwindcss">
+    [x-cloak] { display: none !important; }
+    .stat-card  { @apply bg-white rounded-lg border border-gray-200 p-4; }
+    .stat-label { @apply text-xs font-medium text-gray-400 uppercase tracking-wider mb-1 block; }
+    .section-title { @apply text-xs font-semibold text-gray-500 uppercase tracking-wider; }
+    .badge      { @apply inline-flex items-center px-2 py-0.5 rounded text-xs font-medium; }
+    .badge-blue   { @apply bg-blue-100 text-blue-800; }
+    .badge-red    { @apply bg-red-100 text-red-800; }
+    .badge-green  { @apply bg-green-100 text-green-800; }
+    .badge-yellow { @apply bg-yellow-100 text-yellow-800; }
+    .badge-gray   { @apply bg-gray-100 text-gray-700; }
+    .th  { @apply text-left text-xs font-medium text-gray-500 uppercase tracking-wider px-4 py-3 whitespace-nowrap; }
+    .td  { @apply px-4 py-3 text-sm align-middle; }
+    .btn-primary   { @apply px-3 py-2 bg-blue-600 text-white text-sm rounded-lg font-medium hover:bg-blue-700 disabled:opacity-40 disabled:cursor-not-allowed transition-colors; }
+    .btn-secondary { @apply px-3 py-2 bg-white border border-gray-300 text-gray-700 text-sm rounded-lg font-medium hover:bg-gray-50 disabled:opacity-40 disabled:cursor-not-allowed transition-colors; }
+    .input  { @apply border border-gray-300 rounded-md px-3 py-1.5 text-sm focus:ring-2 focus:ring-blue-500 focus:border-transparent; }
+    .label  { @apply block text-xs font-medium text-gray-500 mb-1; }
+    .nav-link { @apply flex items-center gap-3 px-3 py-2 rounded-lg text-sm cursor-pointer transition-colors; }
+    .nav-active   { @apply bg-blue-600 text-white; }
+    .nav-inactive { @apply text-slate-300 hover:bg-slate-700 hover:text-white; }
+  </style>
+</head>
+<body class="bg-gray-50 text-gray-900" x-data="app()" x-init="init()">
+<div class="flex h-screen overflow-hidden" x-cloak>
+
+  <!-- ── Sidebar ──────────────────────────────────────────────── -->
+  <aside class="w-52 bg-slate-900 text-slate-200 flex flex-col shrink-0">
+    <div class="px-4 py-5 border-b border-slate-700">
+      <div class="text-xs font-semibold text-slate-400 uppercase tracking-widest">Local</div>
+      <div class="text-lg font-bold text-white leading-tight">Market Data</div>
+    </div>
+    <nav class="flex-1 p-3 space-y-1">
+      <template x-for="item in navItems" :key="item.id">
+        <a :href="'#' + item.id" class="nav-link"
+           :class="currentTab === item.id ? 'nav-active' : 'nav-inactive'">
+          <span x-text="item.icon" class="text-base w-5 text-center shrink-0"></span>
+          <span x-text="item.label"></span>
+        </a>
+      </template>
+    </nav>
+    <!-- Watchlist in sidebar -->
+    <div x-show="watchlist.length" class="border-t border-slate-700 p-3">
+      <div class="text-xs font-semibold text-slate-400 uppercase tracking-wider mb-2">★ Watching</div>
+      <div class="space-y-1">
+        <template x-for="w in watchlist.slice(0,5)" :key="w.provider + w.market_id">
+          <a :href="'#market/' + w.provider + '/' + w.market_id"
+             class="block text-xs text-slate-300 truncate hover:text-white cursor-pointer px-1 py-0.5 rounded hover:bg-slate-700"
+             :title="w.question"
+             x-text="w.question"></a>
+        </template>
+        <div x-show="watchlist.length > 5" class="text-xs text-slate-500"
+             x-text="`+${watchlist.length - 5} more`"></div>
+      </div>
+    </div>
+    <div class="p-4 border-t border-slate-700 text-xs text-slate-500 space-y-1">
+      <div x-show="health">
+        <span :class="health?.healthy ? 'text-green-400' : 'text-red-400'">●</span>
+        <span x-text="health?.healthy ? 'Healthy' : 'Unhealthy'"></span>
+      </div>
+      <div x-show="health?.scheduler_running" class="text-slate-500">⏱ Scheduler running</div>
+    </div>
+  </aside>
+
+  <!-- ── Main ─────────────────────────────────────────────────── -->
+  <div class="flex-1 flex flex-col overflow-hidden">
+
+    <!-- Top bar -->
+    <header class="bg-white border-b border-gray-200 px-6 py-3 flex items-center justify-between shrink-0">
+      <h1 class="text-base font-semibold text-gray-800" x-text="pageTitle"></h1>
+      <div class="flex gap-2" x-show="currentTab !== 'market-detail'">
+        <button @click="runDiscovery()" :disabled="jobsLoading" class="btn-secondary">
+          <span x-show="!jobsLoading">↻ Discover</span><span x-show="jobsLoading">Running…</span>
+        </button>
+        <button @click="runSnapshot()" :disabled="jobsLoading" class="btn-primary">
+          <span x-show="!jobsLoading">▶ Snapshot</span><span x-show="jobsLoading">Running…</span>
+        </button>
+      </div>
+    </header>
+
+    <!-- Job result banner -->
+    <div x-show="lastJobResult" x-transition
+         class="mx-6 mt-3 p-3 rounded-lg border text-xs font-mono shrink-0"
+         :class="lastJobResult?.error ? 'bg-red-50 border-red-200 text-red-700' : 'bg-green-50 border-green-200 text-green-800'">
+      <button @click="lastJobResult = null" class="float-right ml-2 text-gray-400 hover:text-gray-600">✕</button>
+      <span x-text="JSON.stringify(lastJobResult)"></span>
+    </div>
+
+    <main class="flex-1 overflow-y-auto p-6 space-y-6">
+
+      <!-- ═══════════ DASHBOARD ═══════════ -->
+      <div x-show="currentTab === 'dashboard'" class="space-y-6">
+
+        <div class="grid grid-cols-2 lg:grid-cols-4 gap-4">
+          <div class="stat-card">
+            <span class="stat-label">Database</span>
+            <div class="text-lg font-bold" :class="health?.db_initialized ? 'text-green-600' : 'text-red-500'"
+                 x-text="health?.db_initialized ? 'Ready' : 'Not Ready'"></div>
+          </div>
+          <div class="stat-card">
+            <span class="stat-label">Scheduler</span>
+            <div class="text-lg font-bold" :class="health?.scheduler_running ? 'text-green-600' : 'text-yellow-500'"
+                 x-text="health?.scheduler_running ? 'Running' : 'Stopped'"></div>
+          </div>
+          <div class="stat-card">
+            <span class="stat-label">Last Snapshot</span>
+            <div class="text-sm font-medium text-gray-700" x-text="fmtTime(jobsStatus?.last_snapshot_run) || '—'"></div>
+          </div>
+          <div class="stat-card">
+            <span class="stat-label">Last Discovery</span>
+            <div class="text-sm font-medium text-gray-700" x-text="fmtTime(jobsStatus?.last_discovery_run) || '—'"></div>
+          </div>
+        </div>
+
+        <div>
+          <h2 class="section-title mb-3">Providers</h2>
+          <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
+            <template x-for="p in providers" :key="p.provider">
+              <div class="stat-card flex items-center justify-between">
+                <div>
+                  <div class="font-medium capitalize" x-text="p.provider"></div>
+                  <div x-show="p.reason" class="text-xs text-gray-400 mt-0.5" x-text="p.reason"></div>
+                </div>
+                <span class="badge" :class="p.reachable ? 'badge-green' : 'badge-yellow'"
+                      x-text="p.mode || (p.reachable ? 'live_api' : 'fallback')"></span>
+              </div>
+            </template>
+            <div x-show="!providers.length" class="text-gray-400 text-sm col-span-2">Loading providers…</div>
+          </div>
+        </div>
+
+        <div>
+          <h2 class="section-title mb-3">Tracked Markets by Topic</h2>
+          <div class="grid grid-cols-1 md:grid-cols-3 gap-4">
+            <template x-for="[id, cfg] in Object.entries(topics)" :key="id">
+              <div class="stat-card">
+                <span class="stat-label" x-text="cfg.label"></span>
+                <div class="text-4xl font-bold text-blue-600" x-text="topicMarketCounts[id] ?? '…'"></div>
+                <div class="text-xs text-gray-400 mt-1">tracked markets</div>
+              </div>
+            </template>
+            <div x-show="!Object.keys(topics).length" class="text-gray-400 text-sm">Loading…</div>
+          </div>
+        </div>
+
+        <!-- Coverage Stats -->
+        <div x-show="stats">
+          <h2 class="section-title mb-3">Data Coverage</h2>
+
+          <!-- Total volume summary cards -->
+          <div class="grid grid-cols-2 lg:grid-cols-4 gap-4 mb-4">
+            <div class="stat-card col-span-2 lg:col-span-1">
+              <span class="stat-label">Total Markets</span>
+              <div class="text-3xl font-bold text-gray-800"
+                   x-text="((stats?.tracked_markets?.kalshi ?? 0) + (stats?.tracked_markets?.polymarket ?? 0)).toLocaleString()"></div>
+              <div class="text-xs text-gray-400 mt-1">across both providers</div>
+            </div>
+            <div class="stat-card col-span-2 lg:col-span-1">
+              <span class="stat-label">Kalshi Total Volume</span>
+              <div class="text-3xl font-bold text-blue-600"
+                   x-text="fmtVol(stats?.total_volume?.kalshi ?? 0)"></div>
+              <div class="text-xs text-gray-400 mt-1">across all tracked markets</div>
+            </div>
+            <div class="stat-card col-span-2 lg:col-span-1">
+              <span class="stat-label">Polymarket Total Volume</span>
+              <div class="text-3xl font-bold text-orange-600"
+                   x-text="fmtVol(stats?.total_volume?.polymarket ?? 0)"></div>
+              <div class="text-xs text-gray-400 mt-1">across all tracked markets</div>
+            </div>
+            <div class="stat-card col-span-2 lg:col-span-1">
+              <span class="stat-label">History Points</span>
+              <div class="text-3xl font-bold text-purple-600"
+                   x-text="((stats?.price_history_rows?.kalshi ?? 0) + (stats?.price_history_rows?.polymarket ?? 0)).toLocaleString()"></div>
+              <div class="text-xs text-gray-400 mt-1">price history rows total</div>
+            </div>
+          </div>
+
+          <!-- Per-provider breakdown -->
+          <div class="grid grid-cols-2 lg:grid-cols-4 gap-4 mb-4">
+            <div class="stat-card">
+              <span class="stat-label">Kalshi Markets</span>
+              <div class="text-3xl font-bold text-blue-600"
+                   x-text="(stats?.tracked_markets?.kalshi ?? 0).toLocaleString()"></div>
+              <div class="text-xs text-gray-400 mt-1"
+                   x-text="(stats?.kalshi?.by_status?.active ?? 0).toLocaleString() + ' active · ' + (stats?.kalshi_classification_pct ?? 0) + '% classified'"></div>
+            </div>
+            <div class="stat-card">
+              <span class="stat-label">Kalshi History</span>
+              <div class="text-3xl font-bold text-indigo-600"
+                   x-text="(stats?.price_history_rows?.kalshi ?? 0).toLocaleString()"></div>
+              <div class="text-xs text-gray-400 mt-1"
+                   x-text="(stats?.kalshi?.with_price_history ?? 0).toLocaleString() + ' markets'"></div>
+            </div>
+            <div class="stat-card">
+              <span class="stat-label">Polymarket Markets</span>
+              <div class="text-3xl font-bold text-orange-600"
+                   x-text="(stats?.tracked_markets?.polymarket ?? 0).toLocaleString()"></div>
+              <div class="text-xs text-gray-400 mt-1"
+                   x-text="(stats?.polymarket?.active_markets ?? 0).toLocaleString() + ' active · ' + (stats?.polymarket?.classification_pct ?? 0) + '% classified'"></div>
+            </div>
+            <div class="stat-card">
+              <span class="stat-label">Polymarket History</span>
+              <div class="text-3xl font-bold text-purple-600"
+                   x-text="(stats?.price_history_rows?.polymarket ?? 0).toLocaleString()"></div>
+              <div class="text-xs text-gray-400 mt-1"
+                   x-text="(stats?.polymarket?.with_price_history ?? 0).toLocaleString() + ' markets'"></div>
+            </div>
+          </div>
+          <!-- Kalshi history range -->
+          <div x-show="stats?.kalshi?.history_range?.earliest"
+               class="text-xs text-gray-400 mb-4">
+            Kalshi history: <span class="font-medium text-gray-600"
+              x-text="stats?.kalshi?.history_range?.earliest?.slice(0,10)"></span>
+            → <span class="font-medium text-gray-600"
+              x-text="stats?.kalshi?.history_range?.latest?.slice(0,10)"></span>
+          </div>
+          <!-- Top categories table -->
+          <div x-show="stats?.kalshi?.top_categories?.length" class="bg-white rounded-lg border border-gray-200 overflow-hidden mb-6">
+            <table class="w-full text-sm">
+              <thead class="bg-gray-50">
+                <tr>
+                  <th class="th">Kalshi Category (top 30 by volume)</th>
+                  <th class="th text-right">Contracts</th>
+                  <th class="th text-right">Active</th>
+                  <th class="th text-right">Volume</th>
+                </tr>
+              </thead>
+              <tbody>
+                <template x-for="cat in stats?.kalshi?.top_categories ?? []" :key="cat.series">
+                  <tr class="border-t border-gray-100 hover:bg-gray-50">
+                    <td class="td font-medium text-blue-700" x-text="cat.series"></td>
+                    <td class="td text-right text-gray-600" x-text="cat.market_count.toLocaleString()"></td>
+                    <td class="td text-right text-gray-600" x-text="(cat.active_markets||0).toLocaleString()"></td>
+                    <td class="td text-right text-gray-600" x-text="fmtVol(cat.total_volume)"></td>
+                  </tr>
+                </template>
+              </tbody>
+            </table>
+          </div>
+
+          <!-- Trending markets (24h biggest movers) -->
+          <div class="mb-6">
+            <div class="flex items-center justify-between mb-3">
+              <h2 class="section-title">
+                Biggest Movers
+                <span class="ml-1 text-xs font-normal text-blue-500" x-text="`(${trendingHours}h)`"></span>
+                <span class="ml-1 text-xs font-normal text-gray-400">largest probability change</span>
+              </h2>
+              <div class="flex gap-1">
+                <template x-for="h in [4, 24, 72]" :key="h">
+                  <button @click="loadTrendingHours(h)" class="text-xs px-2 py-0.5 rounded border transition-colors"
+                          :class="trendingHours === h ? 'border-blue-400 bg-blue-50 text-blue-700' : 'border-gray-200 text-gray-400 hover:border-gray-300'">
+                    <span x-text="h + 'h'"></span>
+                  </button>
+                </template>
+              </div>
+            </div>
+            <div x-show="!trending.length" class="text-center text-gray-400 py-6 text-sm">
+              No significant movers found in the last <span x-text="trendingHours"></span>h window.
+            </div>
+            <div class="bg-white rounded-lg border border-gray-200 overflow-hidden" x-show="trending.length">
+              <table class="w-full text-sm">
+                <thead class="bg-gray-50">
+                  <tr>
+                    <th class="th">Provider</th>
+                    <th class="th">Question</th>
+                    <th class="th hidden md:table-cell">Category</th>
+                    <th class="th">7-Day Trend</th>
+                    <th class="th text-right">Current</th>
+                    <th class="th text-right">Change</th>
+                    <th class="th text-right">Volume</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <template x-for="m in trending.slice(0,15)" :key="m.provider + m.market_id">
+                    <tr class="border-t border-gray-100 hover:bg-gray-50 cursor-pointer"
+                        @click="navigate('market/' + m.provider + '/' + m.market_id)">
+                      <td class="td shrink-0">
+                        <span class="badge badge-gray capitalize" x-text="m.provider"></span>
+                      </td>
+                      <td class="td text-gray-800 max-w-xs truncate" x-text="m.question" :title="m.question"></td>
+                      <td class="td hidden md:table-cell">
+                        <span x-show="m.category" class="text-xs text-gray-400 truncate block max-w-24"
+                              x-text="(m.category||'').split('-').pop()" :title="m.category"></span>
+                      </td>
+                      <td class="td">
+                        <svg x-show="m.sparkline_7d?.length > 1" width="80" height="24" viewBox="0 0 80 24" style="overflow:visible">
+                          <polyline :points="sparklinePts(m.sparkline_7d)"
+                                    fill="none"
+                                    :stroke="m.delta_pct > 0 ? '#22c55e' : '#ef4444'"
+                                    stroke-width="1.5"
+                                    stroke-linecap="round"
+                                    stroke-linejoin="round"/>
+                        </svg>
+                        <span x-show="!m.sparkline_7d?.length" class="text-gray-300 text-xs">—</span>
+                      </td>
+                      <td class="td text-right font-mono font-semibold"
+                          :class="(m.current_prob||0) > 0.5 ? 'text-green-600' : 'text-red-500'"
+                          x-text="pct(m.current_prob)"></td>
+                      <td class="td text-right font-mono font-semibold text-sm"
+                          :class="m.delta_pct > 0 ? 'text-green-600' : 'text-red-500'"
+                          x-text="(m.delta_pct > 0 ? '+' : '') + m.delta_pct.toFixed(1) + '%'"></td>
+                      <td class="td text-right text-gray-500 text-xs" x-text="fmtVol(m.volume)"></td>
+                    </tr>
+                  </template>
+                </tbody>
+              </table>
+            </div>
+          </div>
+
+          <!-- Expiring Soon -->
+          <div x-show="expiringMarkets.length" class="mb-6">
+            <h2 class="section-title mb-3">Expiring Soon (7 days, vol≥$10k)
+              <span class="ml-2 text-xs font-normal text-gray-400"
+                    x-text="expiringMarkets.length + ' markets'"></span>
+            </h2>
+            <div class="bg-white rounded-lg border border-gray-200 overflow-hidden">
+              <table class="w-full text-sm">
+                <thead class="bg-gray-50">
+                  <tr>
+                    <th class="th">Provider</th>
+                    <th class="th">Question</th>
+                    <th class="th text-right">Prob</th>
+                    <th class="th text-right">Volume</th>
+                    <th class="th">Expires</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <template x-for="m in expiringMarkets.slice(0,10)" :key="m.provider + m.market_id">
+                    <tr class="border-t border-gray-100 hover:bg-gray-50 cursor-pointer"
+                        @click="navigate('market/' + m.provider + '/' + m.market_id)">
+                      <td class="td shrink-0"><span class="badge badge-gray capitalize" x-text="m.provider"></span></td>
+                      <td class="td text-gray-800 max-w-xs truncate" x-text="m.question" :title="m.question"></td>
+                      <td class="td text-right font-mono font-semibold"
+                          :class="(m.last_probability||0) > 0.5 ? 'text-green-600' : 'text-red-500'"
+                          x-text="pct(m.last_probability)"></td>
+                      <td class="td text-right text-gray-500 text-xs" x-text="fmtVol(m.volume)"></td>
+                      <td class="td text-xs text-orange-600 whitespace-nowrap font-medium"
+                          x-text="fmtDate(m.expiry_time)"></td>
+                    </tr>
+                  </template>
+                </tbody>
+              </table>
+            </div>
+          </div>
+
+          <!-- Polymarket Coverage Stats -->
+          <h2 class="section-title mb-3">Polymarket Coverage</h2>
+          <div class="grid grid-cols-2 lg:grid-cols-4 gap-4 mb-4">
+            <div class="stat-card">
+              <span class="stat-label">Polymarket Markets</span>
+              <div class="text-3xl font-bold text-orange-600"
+                   x-text="(stats?.tracked_markets?.polymarket ?? 0).toLocaleString()"></div>
+              <div class="text-xs text-gray-400 mt-1">total tracked</div>
+            </div>
+            <div class="stat-card">
+              <span class="stat-label">With Volume</span>
+              <div class="text-3xl font-bold text-green-600"
+                   x-text="(stats?.polymarket?.with_volume ?? 0).toLocaleString()"></div>
+              <div class="text-xs text-gray-400 mt-1">have traded</div>
+            </div>
+            <div class="stat-card">
+              <span class="stat-label">Price History</span>
+              <div class="text-3xl font-bold text-purple-600"
+                   x-text="(stats?.price_history_rows?.polymarket ?? 0).toLocaleString()"></div>
+              <div class="text-xs text-gray-400 mt-1">price points</div>
+            </div>
+            <div class="stat-card">
+              <span class="stat-label">With History</span>
+              <div class="text-3xl font-bold text-indigo-600"
+                   x-text="(stats?.polymarket?.with_price_history ?? 0).toLocaleString()"></div>
+              <div class="text-xs text-gray-400 mt-1">markets w/ data</div>
+            </div>
+          </div>
+          <div x-show="stats?.polymarket?.history_range?.earliest"
+               class="text-xs text-gray-400 mb-4">
+            Polymarket history: <span class="font-medium text-gray-600"
+              x-text="stats?.polymarket?.history_range?.earliest?.slice(0,10)"></span>
+            → <span class="font-medium text-gray-600"
+              x-text="stats?.polymarket?.history_range?.latest?.slice(0,10)"></span>
+          </div>
+          <!-- Polymarket top categories with volume bars -->
+          <div x-show="stats?.polymarket?.top_categories?.length" class="bg-white rounded-lg border border-gray-200 overflow-hidden">
+            <table class="w-full text-sm">
+              <thead class="bg-gray-50">
+                <tr>
+                  <th class="th">Polymarket Category</th>
+                  <th class="th text-right">Markets</th>
+                  <th class="th">Volume Share</th>
+                </tr>
+              </thead>
+              <tbody>
+                <template x-for="cat in stats?.polymarket?.top_categories ?? []" :key="cat.category">
+                  <tr class="border-t border-gray-100 hover:bg-gray-50 cursor-pointer"
+                      @click="navigate('series'); seriesTab='polymarket'; loadPolyCategoryDetail(cat.category)">
+                    <td class="td font-medium text-gray-800" x-text="cat.category"></td>
+                    <td class="td text-right text-gray-500 text-xs" x-text="cat.market_count.toLocaleString()"></td>
+                    <td class="td" style="min-width:180px">
+                      <div class="flex items-center gap-2">
+                        <div class="flex-1 bg-gray-100 rounded-full h-2 max-w-[120px]">
+                          <div class="h-2 rounded-full transition-all"
+                               :class="cat.category === 'Other' ? 'bg-gray-300' : 'bg-orange-400'"
+                               :style="`width:${Math.min(100, cat.total_volume / ((stats.polymarket.top_categories[0]?.total_volume) || 1) * 100).toFixed(0)}%`">
+                          </div>
+                        </div>
+                        <span class="text-xs text-gray-600 font-medium" x-text="fmtVol(cat.total_volume)"></span>
+                      </div>
+                    </td>
+                  </tr>
+                </template>
+              </tbody>
+            </table>
+          </div>
+
+          <!-- Combined category volume chart -->
+          <div x-show="categoriesOverview && categoriesOverview.length > 1" class="mt-4">
+            <h2 class="section-title mb-3">Volume by Category
+              <span class="ml-2 text-xs font-normal text-gray-400">both providers combined</span>
+            </h2>
+            <div class="bg-white rounded-lg border border-gray-200 p-4">
+              <div id="dashboard-category-chart" style="height:320px;"></div>
+            </div>
+          </div>
+
+          <!-- Category Analytics Table -->
+          <div x-show="categoryStats && categoryStats.length" class="mt-4">
+            <h2 class="section-title mb-3">Category Analytics
+              <span class="ml-2 text-xs font-normal text-gray-400">click row to filter markets</span>
+            </h2>
+            <div class="bg-white rounded-lg border border-gray-200 overflow-hidden">
+              <table class="w-full text-sm">
+                <thead class="bg-gray-50">
+                  <tr>
+                    <th class="th">Category</th>
+                    <th class="th text-right">Total Markets</th>
+                    <th class="th text-right">Active</th>
+                    <th class="th text-right">Total Volume</th>
+                    <th class="th text-right">Avg Prob</th>
+                    <th class="th text-right">Recent (24h)</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <template x-for="cat in (categoryStats || []).filter(c => c.total_volume > 0).slice(0, 25)" :key="cat.category">
+                    <tr class="border-t border-gray-100 hover:bg-blue-50 cursor-pointer"
+                        @click="filter.category = cat.category; navigate('markets')">
+                      <td class="td font-medium text-gray-800" x-text="cat.category"></td>
+                      <td class="td text-right text-gray-500 text-xs" x-text="(cat.total_markets||0).toLocaleString()"></td>
+                      <td class="td text-right text-gray-600" x-text="(cat.active_markets||0).toLocaleString()"></td>
+                      <td class="td text-right font-medium text-gray-800" x-text="fmtVol(cat.total_volume)"></td>
+                      <td class="td text-right text-gray-600"
+                          x-text="cat.avg_active_prob ? pct(cat.avg_active_prob) : '—'"></td>
+                      <td class="td text-right text-xs"
+                          :class="cat.recent_markets > 0 ? 'text-green-600 font-medium' : 'text-gray-300'"
+                          x-text="cat.recent_markets > 0 ? cat.recent_markets + ' mkt' : '—'"></td>
+                    </tr>
+                  </template>
+                </tbody>
+              </table>
+            </div>
+          </div>
+
+          <!-- Market Probability Distribution (active markets, vol>=1k) -->
+          <div x-show="Object.keys(probDistribution).length" class="mt-4">
+            <h2 class="section-title mb-3">Active Market Probability Distribution
+              <span class="ml-2 text-xs font-normal text-gray-400">vol≥$1k, by current probability</span>
+            </h2>
+            <div class="bg-white rounded-lg border border-gray-200 p-4">
+              <div class="flex items-end gap-1 h-16">
+                <template x-for="i in [0,1,2,3,4,5,6,7,8,9,10]" :key="i">
+                  <div class="flex-1 flex flex-col items-center gap-1">
+                    <div class="w-full rounded-t transition-all"
+                         :style="`height: ${Math.max(2, (probDistribution[i] || 0) / probDistMax * 56)}px`"
+                         :class="i <= 1 || i >= 9 ? 'bg-gray-200' : i === 5 ? 'bg-blue-400' : 'bg-blue-300'">
+                    </div>
+                    <span class="text-xs text-gray-400" x-text="(i*10) + '%'"></span>
+                  </div>
+                </template>
+              </div>
+              <div class="mt-2 flex justify-between text-xs text-gray-400">
+                <span>Total: <span class="font-medium text-gray-600"
+                  x-text="Object.values(probDistribution).reduce((s,v)=>s+v,0).toLocaleString()"></span> markets</span>
+                <span>Near 50%: <span class="font-medium text-gray-600"
+                  x-text="(probDistribution['4']||0) + (probDistribution['5']||0) + (probDistribution['6']||0)"></span></span>
+              </div>
+            </div>
+          </div>
+        </div>
+
+      </div>
+
+      <!-- ═══════════ SERIES BROWSER ═══════════ -->
+      <div x-show="currentTab === 'series'" class="space-y-4">
+
+        <!-- Provider tabs -->
+        <div class="flex gap-1 bg-white rounded-lg border border-gray-200 p-1 w-fit">
+          <button @click="seriesTab='kalshi'; seriesDetail=null; polyCategoryDetail=null"
+                  :class="seriesTab==='kalshi' ? 'btn-primary text-xs py-1' : 'btn-secondary text-xs py-1'">
+            ⬡ Kalshi Series
+          </button>
+          <button @click="seriesTab='polymarket'; seriesDetail=null; polyCategoryDetail=null"
+                  :class="seriesTab==='polymarket' ? 'btn-primary text-xs py-1' : 'btn-secondary text-xs py-1'">
+            ◆ Polymarket Categories
+          </button>
+        </div>
+
+        <!-- ── Kalshi tab ── -->
+        <div x-show="seriesTab === 'kalshi'">
+          <div x-show="seriesLoading" class="text-gray-400 text-sm p-6 text-center">Loading series…</div>
+
+          <!-- Series list -->
+          <div x-show="!seriesLoading && !seriesDetail" class="bg-white rounded-lg border border-gray-200 overflow-hidden">
+            <div class="px-5 py-3 bg-gray-50 border-b border-gray-200 flex items-center justify-between">
+              <h2 class="section-title">Kalshi Series (≥$100 total volume, top 100)</h2>
+              <span class="text-xs text-gray-400" x-text="seriesList.length + ' series'"></span>
+            </div>
+          <table class="w-full text-sm">
+            <thead class="bg-gray-50">
+              <tr>
+                <th class="th">Series</th>
+                <th class="th text-right">Contracts</th>
+                <th class="th text-right">Active</th>
+                <th class="th text-right">Traded</th>
+                <th class="th text-right">Total Volume</th>
+                <th class="th text-right">Max Contract Vol</th>
+                <th class="th text-right">Avg Prob</th>
+              </tr>
+            </thead>
+            <tbody>
+              <template x-for="s in seriesList" :key="s.series">
+                <tr class="border-t border-gray-100 hover:bg-blue-50 cursor-pointer"
+                    @click="loadSeriesDetail(s.series)">
+                  <td class="td font-mono font-semibold text-blue-700" x-text="s.series"></td>
+                  <td class="td text-right text-gray-600" x-text="s.contract_count.toLocaleString()"></td>
+                  <td class="td text-right text-gray-600" x-text="(s.active_count||0).toLocaleString()"></td>
+                  <td class="td text-right text-gray-600" x-text="(s.traded_count||0).toLocaleString()"></td>
+                  <td class="td text-right font-medium text-gray-800" x-text="fmtVol(s.total_volume)"></td>
+                  <td class="td text-right text-gray-600" x-text="fmtVol(s.max_contract_volume)"></td>
+                  <td class="td text-right text-gray-600"
+                      x-text="s.avg_probability ? pct(s.avg_probability) : '—'"></td>
+                </tr>
+              </template>
+              <tr x-show="!seriesList.length && !seriesLoading">
+                <td colspan="7" class="td text-center text-gray-400">No series found</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+
+        <!-- Series detail: contracts in one series -->
+        <div x-show="seriesDetail" class="space-y-4">
+          <div class="flex items-center gap-3 mb-3">
+            <button @click="seriesDetail = null; seriesMarkets = []" class="btn-secondary text-xs">← Back</button>
+            <h2 class="text-lg font-bold text-gray-800" x-text="seriesDetail"></h2>
+            <span class="badge badge-blue" x-text="seriesMarkets.length + ' contracts'"></span>
+            <span x-show="seriesDetailLoading" class="text-gray-400 text-sm">Loading…</span>
+          </div>
+          <!-- Multi-contract probability comparison chart -->
+          <div class="bg-white rounded-lg border border-gray-200 p-4">
+            <div class="text-xs font-semibold text-gray-500 uppercase tracking-wider mb-2">
+              Probability History (top contracts by volume)
+            </div>
+            <div id="series-chart" style="height:320px;"></div>
+            <div class="text-xs text-gray-400 mt-1">Click a contract row below to view its full detail</div>
+          </div>
+
+          <div class="bg-white rounded-lg border border-gray-200 overflow-hidden">
+            <table class="w-full text-sm">
+              <thead class="bg-gray-50">
+                <tr>
+                  <th class="th">Contract</th>
+                  <th class="th">Question</th>
+                  <th class="th text-right">Prob</th>
+                  <th class="th text-right">Volume</th>
+                  <th class="th">Status</th>
+                  <th class="th">Expires</th>
+                </tr>
+              </thead>
+              <tbody>
+                <template x-for="m in seriesMarkets" :key="m.market_id">
+                  <tr class="border-t border-gray-100 hover:bg-blue-50 cursor-pointer"
+                      @click="navigate('market/' + m.provider + '/' + m.market_id)">
+                    <td class="td font-mono text-xs text-gray-600" x-text="m.market_id"></td>
+                    <td class="td text-gray-800 max-w-xs truncate" x-text="m.question"></td>
+                    <td class="td text-right font-medium"
+                        :class="m.last_probability > 0.5 ? 'text-green-600' : 'text-red-500'"
+                        x-text="m.last_probability != null ? pct(m.last_probability) : '—'"></td>
+                    <td class="td text-right text-gray-600" x-text="fmtVol(m.volume)"></td>
+                    <td class="td">
+                      <span class="badge" :class="m.status === 'active' ? 'badge-green' : 'badge-gray'"
+                            x-text="m.status"></span>
+                    </td>
+                    <td class="td text-gray-500 text-xs" x-text="fmtDate(m.expiry_time) || '—'"></td>
+                  </tr>
+                </template>
+              </tbody>
+            </table>
+          </div>
+        </div>
+        </div><!-- end kalshi tab -->
+
+        <!-- ── Polymarket categories tab ── -->
+        <div x-show="seriesTab === 'polymarket'">
+          <div x-show="polyCategoriesLoading" class="text-gray-400 text-sm p-6 text-center">Loading categories…</div>
+
+          <!-- Category volume chart -->
+          <div x-show="!polyCategoriesLoading && !polyCategoryDetail && polyCategories.length > 1"
+               class="bg-white rounded-lg border border-gray-200 p-4 mb-4">
+            <h3 class="section-title mb-3">Volume by Category</h3>
+            <div id="poly-category-vol-chart" style="height:340px;"></div>
+          </div>
+
+          <!-- Category list -->
+          <div x-show="!polyCategoriesLoading && !polyCategoryDetail" class="bg-white rounded-lg border border-gray-200 overflow-hidden">
+            <div class="px-5 py-3 bg-gray-50 border-b border-gray-200 flex items-center justify-between">
+              <h2 class="section-title">Polymarket Categories (≥$1k volume, top 50)</h2>
+              <span class="text-xs text-gray-400" x-text="polyCategories.length + ' categories'"></span>
+            </div>
+            <table class="w-full text-sm">
+              <thead class="bg-gray-50">
+                <tr>
+                  <th class="th">Category</th>
+                  <th class="th text-right">Markets</th>
+                  <th class="th text-right">Active</th>
+                  <th class="th text-right">Total Volume</th>
+                  <th class="th text-right">Top Market</th>
+                  <th class="th text-right">Avg Prob</th>
+                </tr>
+              </thead>
+              <tbody>
+                <template x-for="c in polyCategories" :key="c.category">
+                  <tr class="border-t border-gray-100 hover:bg-blue-50 cursor-pointer"
+                      @click="loadPolyCategoryDetail(c.category)">
+                    <td class="td font-semibold text-blue-700" x-text="c.category"></td>
+                    <td class="td text-right text-gray-600" x-text="c.market_count.toLocaleString()"></td>
+                    <td class="td text-right text-gray-600" x-text="(c.active_count||0).toLocaleString()"></td>
+                    <td class="td text-right font-medium text-gray-800" x-text="fmtVol(c.total_volume)"></td>
+                    <td class="td text-right text-gray-600" x-text="fmtVol(c.max_market_volume)"></td>
+                    <td class="td text-right text-gray-600"
+                        x-text="c.avg_probability ? pct(c.avg_probability) : '—'"></td>
+                  </tr>
+                </template>
+                <tr x-show="!polyCategories.length && !polyCategoriesLoading">
+                  <td colspan="6" class="td text-center text-gray-400">No categories yet — run Polymarket scan first</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+
+          <!-- Category detail: markets in one category -->
+          <div x-show="polyCategoryDetail" class="space-y-4">
+            <div class="flex items-center gap-3 mb-3">
+              <button @click="polyCategoryDetail=null; polyCategoryMarkets=[]" class="btn-secondary text-xs">← Back</button>
+              <h2 class="text-lg font-bold text-gray-800" x-text="polyCategoryDetail"></h2>
+              <span class="badge badge-blue" x-text="polyCategoryMarkets.length + ' markets'"></span>
+              <span x-show="polyCategoryLoading" class="text-gray-400 text-sm">Loading…</span>
+            </div>
+            <!-- Comparison chart for top 8 markets in category -->
+            <div x-show="polyCategoryMarkets.length > 1" class="bg-white rounded-lg border border-gray-200 p-5">
+              <h3 class="section-title mb-3">Probability History (top 8 by volume)</h3>
+              <div id="poly-category-chart" style="height:320px;"></div>
+            </div>
+            <div class="bg-white rounded-lg border border-gray-200 overflow-hidden">
+              <table class="w-full text-sm">
+                <thead class="bg-gray-50">
+                  <tr>
+                    <th class="th">Question</th>
+                    <th class="th text-right">Prob</th>
+                    <th class="th text-right">Volume</th>
+                    <th class="th">Status</th>
+                    <th class="th">Expires</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <template x-for="m in polyCategoryMarkets" :key="m.market_id">
+                    <tr class="border-t border-gray-100 hover:bg-blue-50 cursor-pointer"
+                        @click="navigate('market/' + m.provider + '/' + m.market_id)">
+                      <td class="td text-gray-800 max-w-xs" x-text="m.question"></td>
+                      <td class="td text-right font-medium"
+                          :class="m.last_probability > 0.5 ? 'text-green-600' : 'text-red-500'"
+                          x-text="m.last_probability != null ? pct(m.last_probability) : '—'"></td>
+                      <td class="td text-right text-gray-600" x-text="fmtVol(m.volume)"></td>
+                      <td class="td">
+                        <span class="badge" :class="m.status==='active' ? 'badge-green' : 'badge-gray'"
+                              x-text="m.status"></span>
+                      </td>
+                      <td class="td text-gray-500 text-xs" x-text="fmtDate(m.expiry_time)||'—'"></td>
+                    </tr>
+                  </template>
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </div><!-- end polymarket tab -->
+
+      </div>
+
+      <!-- ═══════════ RANKING ═══════════ -->
+      <div x-show="currentTab === 'ranking'" class="space-y-4">
+
+        <!-- Filter bar -->
+        <div class="bg-white rounded-lg border border-gray-200 p-4 flex flex-wrap gap-3 items-end">
+          <div>
+            <label class="label">Provider</label>
+            <select x-model="rankingFilter.provider" @change="loadRanking()" class="input">
+              <option value="">All providers</option>
+              <option value="kalshi">Kalshi</option>
+              <option value="polymarket">Polymarket</option>
+            </select>
+          </div>
+          <div>
+            <label class="label">Category</label>
+            <select x-model="rankingFilter.category" @change="loadRanking()" class="input">
+              <option value="">All categories</option>
+              <optgroup label="Crypto">
+                <option value="Crypto">Crypto</option>
+              </optgroup>
+              <optgroup label="Sports">
+                <option value="Sports-NFL">NFL</option>
+                <option value="Sports-NBA">NBA</option>
+                <option value="Sports-Soccer">Soccer</option>
+                <option value="Sports-Baseball">Baseball</option>
+                <option value="Sports-Tennis">Tennis</option>
+                <option value="Sports-Racing">Racing / F1</option>
+                <option value="Sports-Golf">Golf</option>
+                <option value="Sports-Hockey">Hockey</option>
+                <option value="Sports-MMA">MMA / Boxing</option>
+                <option value="Esports">Esports</option>
+                <option value="Sports">Sports (general)</option>
+              </optgroup>
+              <optgroup label="Politics">
+                <option value="Politics-US">US Politics</option>
+                <option value="Politics-International">International Politics</option>
+                <option value="Geopolitics">Geopolitics</option>
+              </optgroup>
+              <optgroup label="Economics">
+                <option value="Economics-Fed">Fed / Interest Rates</option>
+                <option value="Economics">Economics</option>
+              </optgroup>
+              <optgroup label="Other">
+                <option value="Technology">Technology</option>
+                <option value="Entertainment">Entertainment</option>
+                <option value="Gaming">Gaming</option>
+                <option value="Science-Health">Science / Health</option>
+                <option value="Science-Climate">Science / Climate</option>
+                <option value="Science">Science</option>
+              </optgroup>
+            </select>
+          </div>
+          <div>
+            <label class="label">Min Volume ($)</label>
+            <input type="number" x-model.number="rankingFilter.min_volume" @change="loadRanking()"
+                   class="input w-32" placeholder="0" min="0" step="1000">
+          </div>
+          <button @click="loadRanking()" :disabled="rankingLoading" class="btn-secondary self-end">
+            <span x-show="!rankingLoading">↻ Refresh</span><span x-show="rankingLoading">Loading…</span>
+          </button>
+        </div>
+
+        <!-- Summary stats -->
+        <div class="grid grid-cols-2 md:grid-cols-4 gap-4">
+          <div class="stat-card">
+            <span class="stat-label">Markets Shown</span>
+            <div class="text-2xl font-bold text-gray-800" x-text="ranking.length"></div>
+          </div>
+          <div class="stat-card">
+            <span class="stat-label">Total Volume</span>
+            <div class="text-2xl font-bold text-blue-600"
+                 x-text="fmtVol(ranking.reduce((s, m) => s + (m.volume || 0), 0))"></div>
+          </div>
+          <div class="stat-card">
+            <span class="stat-label">Kalshi Markets</span>
+            <div class="text-2xl font-bold text-gray-800"
+                 x-text="ranking.filter(m => m.provider === 'kalshi').length"></div>
+          </div>
+          <div class="stat-card">
+            <span class="stat-label">Kalshi Source</span>
+            <div class="flex items-center gap-1.5 mt-1">
+              <span :class="rankingLoading ? 'text-yellow-400' : 'text-green-500'" class="text-lg">●</span>
+              <span class="text-sm text-gray-600" x-text="rankingLoading ? 'Fetching live…' : 'Live API'"></span>
+            </div>
+          </div>
+        </div>
+
+        <div x-show="rankingLoading" class="text-center text-gray-400 py-10">
+          Fetching live market data… This may take a few seconds.
+        </div>
+        <div x-show="rankingError && !rankingLoading" class="text-red-500 text-sm bg-red-50 border border-red-200 rounded p-3"
+             x-text="rankingError"></div>
+
+        <!-- Ranking table -->
+        <div x-show="!rankingLoading && ranking.length" class="bg-white rounded-lg border border-gray-200 overflow-hidden">
+          <div class="overflow-x-auto">
+            <table class="w-full text-sm">
+              <thead class="bg-gray-50 border-b border-gray-200">
+                <tr>
+                  <th class="th w-12 text-center">#</th>
+                  <th class="th">Market</th>
+                  <th class="th">Category</th>
+                  <th class="th text-right">Yes</th>
+                  <th class="th text-right">No</th>
+                  <th class="th">Prob</th>
+                  <th class="th text-right">24h Chg</th>
+                  <th class="th text-right">Volume</th>
+                  <th class="th text-right">24h Vol</th>
+                  <th class="th text-right">OI</th>
+                  <th class="th">Expires</th>
+                </tr>
+              </thead>
+              <tbody class="divide-y divide-gray-100">
+                <template x-for="m in ranking" :key="m.provider + m.market_id">
+                  <tr class="hover:bg-gray-50 cursor-pointer"
+                      @click="navigate('market/' + m.provider + '/' + m.market_id)">
+
+                    <!-- Rank -->
+                    <td class="td text-center font-semibold text-gray-500">
+                      <span x-text="m.rank === 1 ? '🥇' : m.rank === 2 ? '🥈' : m.rank === 3 ? '🥉' : m.rank"></span>
+                    </td>
+
+                    <!-- Market question + provider badge -->
+                    <td class="td max-w-xs">
+                      <div class="flex items-start gap-2">
+                        <span class="badge badge-gray capitalize shrink-0" x-text="m.provider"></span>
+                        <span class="block truncate text-gray-800"
+                              x-text="(m.question || '').length > 60 ? (m.question || '').slice(0, 60) + '…' : (m.question || '')"
+                              :title="m.question"></span>
+                      </div>
+                    </td>
+
+                    <!-- Category -->
+                    <td class="td">
+                      <span x-show="m.category"
+                            class="badge"
+                            :class="{
+                              'badge-blue':   (m.category||'').toLowerCase().includes('econ'),
+                              'badge-green':  (m.category||'').toLowerCase().includes('finance') || (m.category||'').toLowerCase().includes('financial'),
+                              'badge-yellow': (m.category||'').toLowerCase().includes('crypto'),
+                              'badge-red':    (m.category||'').toLowerCase().includes('polit'),
+                              'badge-gray':   !['econ','finance','financial','crypto','polit'].some(k => (m.category||'').toLowerCase().includes(k))
+                            }"
+                            x-text="m.category"></span>
+                      <span x-show="!m.category" class="text-gray-400">—</span>
+                    </td>
+
+                    <!-- Yes price -->
+                    <td class="td text-right font-mono font-semibold text-green-600"
+                        x-text="m.yes_price != null ? Math.round(m.yes_price * 100) + '¢' : '—'"></td>
+
+                    <!-- No price -->
+                    <td class="td text-right font-mono font-semibold text-red-500"
+                        x-text="m.no_price != null ? Math.round(m.no_price * 100) + '¢' : '—'"></td>
+
+                    <!-- Probability bar -->
+                    <td class="td" style="min-width:90px">
+                      <div class="flex items-center gap-1.5">
+                        <div class="w-16 bg-gray-100 rounded-full h-1.5 shrink-0">
+                          <div class="bg-blue-500 h-1.5 rounded-full"
+                               :style="'width:' + Math.round((m.probability || 0) * 100) + '%'"></div>
+                        </div>
+                        <span class="text-xs font-mono text-gray-700"
+                              x-text="m.probability != null ? Math.round(m.probability * 100) + '%' : '—'"></span>
+                      </div>
+                    </td>
+
+                    <!-- 24h price change -->
+                    <td class="td text-right font-mono text-xs"
+                        :class="(m.price_change_24h || 0) > 0 ? 'text-green-600' : (m.price_change_24h || 0) < 0 ? 'text-red-600' : 'text-gray-400'"
+                        x-text="m.price_change_24h != null && m.price_change_24h !== 0
+                          ? ((m.price_change_24h > 0 ? '+' : '') + Math.round(m.price_change_24h * 100) + '¢')
+                          : '—'">
+                    </td>
+
+                    <!-- Volume -->
+                    <td class="td text-right font-semibold text-gray-700" x-text="fmtVol(m.volume)"></td>
+
+                    <!-- 24h Volume -->
+                    <td class="td text-right text-gray-500" x-text="fmtVol(m.volume_24h)"></td>
+
+                    <!-- Open Interest -->
+                    <td class="td text-right text-gray-500" x-text="fmtVol(m.open_interest)"></td>
+
+                    <!-- Expires -->
+                    <td class="td text-xs text-gray-400 whitespace-nowrap" x-text="fmtDate(m.close_time) || '—'"></td>
+
+                  </tr>
+                </template>
+              </tbody>
+            </table>
+          </div>
+        </div>
+
+        <div x-show="!rankingLoading && !ranking.length && !rankingError" class="text-center text-gray-400 py-10">
+          No markets found. Try adjusting filters or click <strong>↻ Refresh</strong>.
+        </div>
+
+      </div>
+
+      <!-- ═══════════ MARKETS ═══════════ -->
+      <div x-show="currentTab === 'markets'" class="space-y-4">
+
+        <!-- Search bar -->
+        <div class="bg-white rounded-lg border border-gray-200 p-4">
+          <form @submit.prevent="doSearch()" class="flex gap-2">
+            <input type="text" x-model="searchQuery" placeholder="Search markets by question, ticker, or event…"
+                   class="input flex-1 text-sm" />
+            <button type="submit" :disabled="searchLoading" class="btn-primary shrink-0">
+              <span x-show="!searchLoading">Search</span><span x-show="searchLoading">…</span>
+            </button>
+            <button type="button" x-show="searchResults.length || searchQuery"
+                    @click="searchQuery=''; searchResults=[];" class="btn-secondary shrink-0">Clear</button>
+          </form>
+          <!-- Search results -->
+          <div x-show="searchResults.length" class="mt-3 border-t border-gray-100 pt-3">
+            <div class="text-xs text-gray-400 mb-2" x-text="searchResults.length + ' results'"></div>
+            <div class="divide-y divide-gray-100">
+              <template x-for="m in searchResults" :key="m.provider + m.market_id">
+                <div class="py-2 flex items-center gap-3 hover:bg-gray-50 cursor-pointer rounded"
+                     @click="navigate('market/' + m.provider + '/' + m.market_id)">
+                  <span class="badge badge-gray capitalize w-20 text-center shrink-0 text-xs" x-text="m.provider"></span>
+                  <span class="flex-1 text-sm text-gray-800 min-w-0 truncate" x-text="m.question" :title="m.question"></span>
+                  <span class="font-mono text-xs text-blue-700 shrink-0" x-text="pct(m.last_probability)"></span>
+                  <span class="text-xs text-gray-400 shrink-0" x-text="fmtVol(m.volume)"></span>
+                </div>
+              </template>
+            </div>
+          </div>
+          <div x-show="searchError" class="mt-2 text-red-500 text-xs" x-text="searchError"></div>
+        </div>
+
+        <!-- Filter bar -->
+        <div class="bg-white rounded-lg border border-gray-200 p-4 flex flex-wrap gap-3 items-end">
+          <div>
+            <label class="label">Topic</label>
+            <select x-model="filter.topic" @change="filter.category=''; loadMarkets()" class="input">
+              <option value="">All topics</option>
+              <template x-for="[id, cfg] in Object.entries(topics)" :key="id">
+                <option :value="id" x-text="cfg.label"></option>
+              </template>
+            </select>
+          </div>
+          <div>
+            <label class="label">Category</label>
+            <select x-model="filter.category" @change="filter.topic=''; loadMarkets()" class="input">
+              <option value="">All categories</option>
+              <optgroup label="Crypto"><option value="Crypto">Crypto</option></optgroup>
+              <optgroup label="Sports">
+                <option value="Sports-NFL">NFL</option>
+                <option value="Sports-NBA">NBA</option>
+                <option value="Sports-Soccer">Soccer</option>
+                <option value="Sports-Baseball">Baseball</option>
+                <option value="Sports-Tennis">Tennis</option>
+                <option value="Sports-Racing">Racing</option>
+                <option value="Sports-Golf">Golf</option>
+                <option value="Sports-Hockey">Hockey</option>
+                <option value="Sports-MMA">MMA/Boxing</option>
+                <option value="Sports-Cricket">Cricket</option>
+                <option value="Sports-Rugby">Rugby</option>
+                <option value="Sports-Cycling">Cycling</option>
+                <option value="Esports">Esports</option>
+                <option value="Sports">Sports (general)</option>
+              </optgroup>
+              <optgroup label="Politics">
+                <option value="Politics-US">US Politics</option>
+                <option value="Politics-International">International Politics</option>
+                <option value="Geopolitics">Geopolitics</option>
+              </optgroup>
+              <optgroup label="Economics">
+                <option value="Economics-Fed">Fed/Rates</option>
+                <option value="Economics">Economics</option>
+              </optgroup>
+              <optgroup label="Other">
+                <option value="Technology">Technology</option>
+                <option value="Entertainment">Entertainment</option>
+                <option value="Gaming">Gaming</option>
+                <option value="Science-Health">Health</option>
+                <option value="Science-Climate">Climate</option>
+                <option value="Science">Science</option>
+              </optgroup>
+            </select>
+          </div>
+          <div>
+            <label class="label">Provider</label>
+            <select x-model="filter.provider" @change="loadMarkets()" class="input">
+              <option value="">All providers</option>
+              <option value="kalshi">Kalshi</option>
+              <option value="polymarket">Polymarket</option>
+            </select>
+          </div>
+          <div>
+            <label class="label">Limit</label>
+            <select x-model.number="filter.limit" @change="loadMarkets()" class="input">
+              <option>25</option><option>50</option><option>100</option><option>200</option>
+            </select>
+          </div>
+          <label class="flex items-center gap-2 text-sm text-gray-600 cursor-pointer self-end pb-2">
+            <input type="checkbox" x-model="filter.grouped" @change="loadMarkets()" class="rounded"> Grouped
+          </label>
+          <button @click="loadMarkets()" class="btn-secondary self-end">↻</button>
+        </div>
+
+        <div x-show="marketsLoading" class="text-center text-gray-400 py-10">Loading markets…</div>
+        <div x-show="marketsError" class="text-red-500 text-sm" x-text="marketsError"></div>
+
+        <!-- Grouped view -->
+        <div x-show="filter.grouped && !marketsLoading" class="space-y-3">
+          <template x-for="group in groupedMarkets" :key="group.similarity_group">
+            <div class="bg-white rounded-lg border border-gray-200">
+              <div class="px-4 py-2 border-b border-gray-100 bg-gray-50 rounded-t-lg">
+                <span class="text-xs font-mono text-gray-400" x-text="group.similarity_group"></span>
+              </div>
+              <div class="divide-y divide-gray-100">
+                <template x-for="m in group.markets" :key="m.provider + m.market_id">
+                  <div class="px-4 py-3 flex items-center gap-3 hover:bg-gray-50 cursor-pointer"
+                       @click="navigate('market/' + m.provider + '/' + m.market_id)">
+                    <span class="badge badge-gray capitalize w-20 text-center shrink-0" x-text="m.provider"></span>
+                    <span class="flex-1 text-sm text-gray-800 min-w-0 truncate" x-text="m.question" :title="m.question"></span>
+                    <span class="font-mono font-semibold text-blue-700 shrink-0 w-12 text-right" x-text="pct(m.last_probability)"></span>
+                  </div>
+                </template>
+              </div>
+            </div>
+          </template>
+          <div x-show="!groupedMarkets.length && !marketsLoading" class="text-center text-gray-400 py-10">
+            No grouped markets. Run discovery to populate.
+          </div>
+        </div>
+
+        <!-- Flat table -->
+        <div x-show="!filter.grouped && !marketsLoading" class="bg-white rounded-lg border border-gray-200 overflow-hidden">
+          <div class="overflow-x-auto">
+            <table class="w-full text-sm">
+              <thead class="bg-gray-50 border-b border-gray-200">
+                <tr>
+                  <th class="th">Provider</th>
+                  <th class="th">Question</th>
+                  <th class="th">Topic</th>
+                  <th class="th text-right">Prob</th>
+                  <th class="th text-right">Yes</th>
+                  <th class="th text-right">No</th>
+                  <th class="th text-right">Volume</th>
+                  <th class="th">Source</th>
+                  <th class="th">Updated</th>
+                </tr>
+              </thead>
+              <tbody class="divide-y divide-gray-100">
+                <template x-for="m in markets" :key="m.provider + m.market_id">
+                  <tr class="hover:bg-gray-50 cursor-pointer"
+                      @click="navigate('market/' + m.provider + '/' + m.market_id)">
+                    <td class="td shrink-0"><span class="badge badge-gray capitalize" x-text="m.provider"></span></td>
+                    <td class="td max-w-xs"><span class="block truncate" x-text="m.question" :title="m.question"></span></td>
+                    <td class="td"><span class="badge" :class="topicColor(m.primary_topic)" x-text="m.primary_topic || '—'"></span></td>
+                    <td class="td text-right font-mono font-semibold text-blue-700" x-text="pct(m.last_probability)"></td>
+                    <td class="td text-right font-mono text-green-600" x-text="pct(m.yes_price)"></td>
+                    <td class="td text-right font-mono text-red-500" x-text="pct(m.no_price)"></td>
+                    <td class="td text-right text-gray-500" x-text="fmtVol(m.volume)"></td>
+                    <td class="td">
+                      <span class="text-xs" :class="m.data_source === 'live_api' ? 'text-green-600' : 'text-yellow-600'"
+                            x-text="m.data_source === 'live_api' ? 'live' : 'mock'"></span>
+                    </td>
+                    <td class="td text-xs text-gray-400 whitespace-nowrap" x-text="fmtDate(m.updated_at)"></td>
+                  </tr>
+                </template>
+                <tr x-show="!markets.length && !marketsLoading">
+                  <td colspan="9" class="td text-center text-gray-400 py-10">
+                    No markets found. Run <strong>↻ Discover</strong> to populate.
+                  </td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+
+      <!-- ═══════════ GROUPS ═══════════ -->
+      <div x-show="currentTab === 'groups'" class="space-y-4">
+        <p class="text-sm text-gray-500">Cross-provider markets grouped by question similarity.</p>
+        <div x-show="groupsLoading" class="text-center text-gray-400 py-10">Loading groups…</div>
+        <div x-show="!groupsLoading && !groups.length" class="text-center text-gray-400 py-10">
+          No groups found. Run <strong>↻ Discover</strong> to populate.
+        </div>
+        <div x-show="!groupsLoading && groups.length" class="bg-white rounded-lg border border-gray-200 overflow-hidden">
+          <table class="w-full text-sm">
+            <thead class="bg-gray-50 border-b border-gray-200">
+              <tr>
+                <th class="th">Sample Question</th>
+                <th class="th">Providers</th>
+                <th class="th text-right">Markets</th>
+                <th class="th text-right">Providers</th>
+              </tr>
+            </thead>
+            <tbody class="divide-y divide-gray-100">
+              <template x-for="g in groups" :key="g.similarity_group">
+                <tr class="hover:bg-gray-50">
+                  <td class="td max-w-sm"><span class="block truncate" x-text="g.sample_question" :title="g.sample_question"></span></td>
+                  <td class="td">
+                    <div class="flex gap-1 flex-wrap">
+                      <template x-for="p in (g.providers || '').split(',')" :key="p">
+                        <span class="badge badge-gray capitalize text-xs" x-text="p.trim()"></span>
+                      </template>
+                    </div>
+                  </td>
+                  <td class="td text-right" x-text="g.market_count"></td>
+                  <td class="td text-right" x-text="g.provider_count"></td>
+                </tr>
+              </template>
+            </tbody>
+          </table>
+        </div>
+      </div>
+
+      <!-- ═══════════ TOPICS ═══════════ -->
+      <div x-show="currentTab === 'topics'" class="space-y-4">
+        <div class="grid grid-cols-1 md:grid-cols-3 gap-4">
+          <template x-for="[id, cfg] in Object.entries(topics)" :key="id">
+            <div class="bg-white rounded-lg border border-gray-200 p-5">
+              <div class="flex items-center justify-between mb-3">
+                <h3 class="font-semibold text-gray-900" x-text="cfg.label"></h3>
+                <span class="badge" :class="topicColor(id)" x-text="id"></span>
+              </div>
+              <div class="text-4xl font-bold text-blue-600 mb-1" x-text="topicMarketCounts[id] ?? '…'"></div>
+              <div class="text-xs text-gray-400 mb-4">tracked markets</div>
+              <div class="section-title mb-2">Keywords</div>
+              <div class="flex flex-wrap gap-1">
+                <template x-for="kw in cfg.keywords" :key="kw">
+                  <span class="text-xs bg-gray-100 text-gray-600 px-2 py-0.5 rounded font-mono" x-text="kw"></span>
+                </template>
+              </div>
+            </div>
+          </template>
+          <div x-show="!Object.keys(topics).length" class="text-gray-400 text-sm col-span-3">Loading topics…</div>
+        </div>
+      </div>
+
+      <!-- ═══════════ JOBS ═══════════ -->
+      <div x-show="currentTab === 'jobs'" class="space-y-4">
+
+        <div class="bg-white rounded-lg border border-gray-200 p-5">
+          <h2 class="section-title mb-4">Manual Triggers</h2>
+          <div class="flex gap-3 flex-wrap">
+            <button @click="runDiscovery()" :disabled="jobsLoading" class="btn-secondary">
+              <span x-show="!jobsLoading">↻ Run Discovery</span><span x-show="jobsLoading">Running…</span>
+            </button>
+            <button @click="runSnapshot()" :disabled="jobsLoading" class="btn-primary">
+              <span x-show="!jobsLoading">▶ Run Snapshot</span><span x-show="jobsLoading">Running…</span>
+            </button>
+            <button @click="runBackfill()" :disabled="jobsLoading" class="btn-secondary">
+              <span x-show="!jobsLoading">⬇ Backfill M&amp;A History</span><span x-show="jobsLoading">Backfilling…</span>
+            </button>
+            <button @click="runKalshiBackfill(true, false)" :disabled="jobsLoading" class="btn-secondary">
+              <span x-show="!jobsLoading">⬡ Kalshi: Scan All Markets</span><span x-show="jobsLoading">Scanning…</span>
+            </button>
+            <button @click="runKalshiBackfill(false, true)" :disabled="jobsLoading" class="btn-secondary">
+              <span x-show="!jobsLoading">⬡ Kalshi: Fetch Trades</span><span x-show="jobsLoading">Fetching…</span>
+            </button>
+            <button @click="runKalshiBackfill(true, true)" :disabled="jobsLoading" class="btn-primary">
+              <span x-show="!jobsLoading">⬡ Kalshi: Full Backfill</span><span x-show="jobsLoading">Running…</span>
+            </button>
+            <button @click="runPolymarketBackfill(true, false)" :disabled="jobsLoading" class="btn-secondary">
+              <span x-show="!jobsLoading">◆ Polymarket: Scan All</span><span x-show="jobsLoading">Scanning…</span>
+            </button>
+            <button @click="runPolymarketBackfill(false, true)" :disabled="jobsLoading" class="btn-secondary">
+              <span x-show="!jobsLoading">◆ Polymarket: Fetch History</span><span x-show="jobsLoading">Fetching…</span>
+            </button>
+            <button @click="runPolymarketBackfill(true, true)" :disabled="jobsLoading" class="btn-primary">
+              <span x-show="!jobsLoading">◆ Polymarket: Full Backfill</span><span x-show="jobsLoading">Running…</span>
+            </button>
+            <button @click="runClassifyMarkets(false)" :disabled="jobsLoading" class="btn-secondary">
+              <span x-show="!jobsLoading">⊡ Classify Polymarket Categories</span><span x-show="jobsLoading">Classifying…</span>
+            </button>
+          </div>
+          <div x-show="lastJobResult" class="mt-4 p-3 bg-gray-50 rounded border border-gray-200">
+            <pre class="text-xs font-mono text-gray-700 overflow-x-auto" x-text="JSON.stringify(lastJobResult, null, 2)"></pre>
+          </div>
+        </div>
+
+        <!-- Live database stats -->
+        <div class="bg-white rounded-lg border border-gray-200 p-5" x-show="stats">
+          <div class="flex items-center justify-between mb-4">
+            <h2 class="section-title">Database Coverage (Live)</h2>
+            <button @click="loadDashboard()" class="btn-secondary text-xs">↻ Refresh</button>
+          </div>
+          <div class="grid grid-cols-2 lg:grid-cols-4 gap-4">
+            <div class="stat-card">
+              <span class="stat-label">Kalshi Markets</span>
+              <div class="text-2xl font-bold text-blue-600"
+                   x-text="(stats?.tracked_markets?.kalshi ?? 0).toLocaleString()"></div>
+              <div class="text-xs text-gray-400 mt-1"
+                   x-text="(stats?.kalshi?.with_price_history ?? 0).toLocaleString() + ' with history'"></div>
+            </div>
+            <div class="stat-card">
+              <span class="stat-label">Kalshi Rows</span>
+              <div class="text-2xl font-bold text-indigo-600"
+                   x-text="(stats?.price_history_rows?.kalshi ?? 0).toLocaleString()"></div>
+              <div class="text-xs text-gray-400 mt-1">price_history rows</div>
+            </div>
+            <div class="stat-card">
+              <span class="stat-label">Polymarket Markets</span>
+              <div class="text-2xl font-bold text-orange-600"
+                   x-text="(stats?.tracked_markets?.polymarket ?? 0).toLocaleString()"></div>
+              <div class="text-xs text-gray-400 mt-1"
+                   x-text="(stats?.polymarket?.with_price_history ?? 0).toLocaleString() + ' with history'"></div>
+            </div>
+            <div class="stat-card">
+              <span class="stat-label">Polymarket Rows</span>
+              <div class="text-2xl font-bold text-purple-600"
+                   x-text="(stats?.price_history_rows?.polymarket ?? 0).toLocaleString()"></div>
+              <div class="text-xs text-gray-400 mt-1">price_history rows</div>
+            </div>
+          </div>
+        </div>
+
+        <div class="bg-white rounded-lg border border-gray-200 p-5">
+          <h2 class="section-title mb-4">Scheduler State</h2>
+          <div class="grid grid-cols-2 lg:grid-cols-4 gap-4">
+            <div>
+              <span class="stat-label">Status</span>
+              <div class="font-semibold" :class="jobsStatus?.running ? 'text-green-600' : 'text-yellow-500'"
+                   x-text="jobsStatus?.running ? 'Running' : 'Stopped'"></div>
+            </div>
+            <div>
+              <span class="stat-label">Last Snapshot</span>
+              <div class="text-sm text-gray-700" x-text="fmtTime(jobsStatus?.last_snapshot_run) || '—'"></div>
+            </div>
+            <div>
+              <span class="stat-label">Last Discovery</span>
+              <div class="text-sm text-gray-700" x-text="fmtTime(jobsStatus?.last_discovery_run) || '—'"></div>
+            </div>
+            <div>
+              <span class="stat-label">Last Kalshi Snapshot</span>
+              <div class="text-sm text-gray-700" x-text="fmtTime(jobsStatus?.last_kalshi_snapshot_run) || '—'"></div>
+            </div>
+          </div>
+        </div>
+
+        <div class="bg-white rounded-lg border border-gray-200 p-5">
+          <h2 class="section-title mb-4">Provider Status</h2>
+          <div class="space-y-2">
+            <template x-for="p in providers" :key="p.provider">
+              <div class="flex items-center justify-between p-3 bg-gray-50 rounded-lg">
+                <div class="font-medium capitalize" x-text="p.provider"></div>
+                <div class="flex items-center gap-3">
+                  <span x-show="p.reason" class="text-xs text-gray-400" x-text="p.reason"></span>
+                  <span class="badge" :class="p.reachable ? 'badge-green' : 'badge-yellow'"
+                        x-text="p.mode || (p.reachable ? 'live_api' : 'fallback_mock')"></span>
+                </div>
+              </div>
+            </template>
+            <div x-show="!providers.length" class="text-gray-400 text-sm">Loading…</div>
+          </div>
+        </div>
+
+      </div>
+
+      <!-- ═══════════ MARKET DETAIL ═══════════ -->
+      <div x-show="currentTab === 'market-detail'" class="space-y-4">
+        <button @click="navigate(previousTab || 'markets')" class="text-sm text-blue-600 hover:underline">← Back</button>
+
+        <div x-show="detailLoading" class="text-center text-gray-400 py-16">Loading market…</div>
+
+        <div x-show="!detailLoading && !detailMarket" class="text-center text-gray-400 py-16">Market not found.</div>
+
+        <div x-show="!detailLoading && detailMarket" class="space-y-4">
+          <!-- Header card -->
+          <div class="bg-white rounded-lg border border-gray-200 p-6">
+            <div class="flex items-start justify-between mb-4">
+              <div class="flex-1 pr-6">
+                <p class="text-lg font-semibold text-gray-900 mb-3" x-text="detailMarket?.question"></p>
+                <div class="flex flex-wrap gap-2">
+                  <span class="badge badge-gray capitalize" x-text="detailMarket?.provider"></span>
+                  <span class="badge" :class="topicColor(detailMarket?.primary_topic)"
+                        x-text="detailMarket?.primary_topic || 'no topic'"></span>
+                  <span class="badge" :class="detailMarket?.data_source === 'live_api' ? 'badge-green' : 'badge-yellow'"
+                        x-text="detailMarket?.data_source"></span>
+                  <span class="badge" :class="detailMarket?.status === 'active' ? 'badge-green' : 'badge-gray'"
+                        x-text="detailMarket?.status"></span>
+                </div>
+              </div>
+              <div class="text-right shrink-0 flex flex-col items-end gap-2">
+                <div class="text-5xl font-bold text-blue-600" x-text="pct(detailMarket?.last_probability)"></div>
+                <div class="text-xs text-gray-400">probability</div>
+                <button x-show="detailMarket"
+                        @click="toggleWatch(detailMarket.provider, detailMarket.market_id, detailMarket.question)"
+                        class="text-xs px-2 py-1 rounded border transition-colors"
+                        :class="isWatched(detailMarket?.provider, detailMarket?.market_id)
+                          ? 'border-yellow-400 bg-yellow-50 text-yellow-700'
+                          : 'border-gray-200 text-gray-400 hover:border-yellow-300 hover:text-yellow-600'">
+                  <span x-text="isWatched(detailMarket?.provider, detailMarket?.market_id) ? '★ Watching' : '☆ Watch'"></span>
+                </button>
+              </div>
+            </div>
+            <div class="grid grid-cols-2 md:grid-cols-4 gap-4 border-t border-gray-100 pt-4">
+              <div><span class="stat-label">Yes Price</span><div class="font-mono font-semibold text-green-600" x-text="pct(detailMarket?.yes_price)"></div></div>
+              <div><span class="stat-label">No Price</span><div class="font-mono font-semibold text-red-500" x-text="pct(detailMarket?.no_price)"></div></div>
+              <div><span class="stat-label">Volume</span><div class="font-semibold" x-text="fmtVol(detailMarket?.volume)"></div></div>
+              <div><span class="stat-label">Status</span><div class="text-sm capitalize" x-text="detailMarket?.status || '—'"></div></div>
+              <div><span class="stat-label">Market ID</span><div class="text-xs font-mono text-gray-500 break-all" x-text="detailMarket?.market_id"></div></div>
+              <div><span class="stat-label">Event</span><div class="text-sm" x-text="detailMarket?.event_title || '—'"></div></div>
+              <div><span class="stat-label">Expiry</span><div class="text-sm" x-text="fmtDate(detailMarket?.expiry_time) || '—'"></div></div>
+              <div><span class="stat-label">Updated</span><div class="text-sm" x-text="fmtDate(detailMarket?.updated_at) || '—'"></div></div>
+              <div x-show="detailMarket?.market_url" class="col-span-2 md:col-span-1">
+                <span class="stat-label">Market URL</span>
+                <a :href="detailMarket?.market_url" target="_blank" rel="noopener"
+                   class="text-sm text-blue-600 hover:underline break-all">Open ↗</a>
+              </div>
+            </div>
+          </div>
+
+          <!-- Related markets -->
+          <div x-show="detailRelated.length" class="bg-white rounded-lg border border-gray-200 p-5">
+            <h2 class="section-title mb-3">Related Markets
+              <span class="ml-2 text-xs font-normal text-gray-400">across providers</span>
+            </h2>
+            <div class="space-y-1">
+              <template x-for="m in detailRelated" :key="m.provider + m.market_id">
+                <div class="flex items-center gap-3 py-2 px-2 hover:bg-gray-50 rounded cursor-pointer border-b border-gray-50"
+                     @click="navigate('market/' + m.provider + '/' + m.market_id)">
+                  <span class="badge badge-gray capitalize w-20 text-center shrink-0 text-xs" x-text="m.provider"></span>
+                  <span class="flex-1 text-sm text-gray-800 truncate" x-text="m.question" :title="m.question"></span>
+                  <span class="font-mono text-xs shrink-0"
+                        :class="(m.last_probability||0) > 0.5 ? 'text-green-600' : 'text-red-500'"
+                        x-text="pct(m.last_probability)"></span>
+                  <span class="text-xs text-gray-400 shrink-0" x-text="fmtVol(m.volume)"></span>
+                </div>
+              </template>
+            </div>
+          </div>
+
+          <!-- History chart -->
+          <div class="bg-white rounded-lg border border-gray-200 p-5">
+            <div class="flex items-center justify-between mb-4">
+              <div class="flex items-center gap-3">
+                <h2 class="section-title">Probability History
+                  <span class="ml-2 text-gray-400 font-normal normal-case text-xs"
+                        x-text="detailHistory.length ? `(${detailHistory.length.toLocaleString()} pts)` : ''"></span>
+                </h2>
+                <button x-show="detailRelatedHistories.length"
+                        @click="detailCompareEnabled = !detailCompareEnabled; renderChart()"
+                        class="text-xs px-2 py-0.5 rounded border transition-colors"
+                        :class="detailCompareEnabled ? 'border-blue-300 bg-blue-50 text-blue-700' : 'border-gray-200 text-gray-400'">
+                  <span x-text="detailCompareEnabled ? `⊞ Compare (${detailRelatedHistories.length})` : '⊞ Compare'"></span>
+                </button>
+              </div>
+              <div class="flex items-center gap-2">
+                <a x-show="detailMarket && detailHistory.length"
+                   :href="`/markets/${detailMarket?.provider}/${encodeURIComponent(detailMarket?.market_id)}/history.csv`"
+                   download
+                   class="text-xs text-gray-400 hover:text-blue-600 transition-colors">⬇ CSV</a>
+                <span x-show="detailHistory.length" class="text-xs text-gray-400">
+                  Drag to zoom · Scroll to zoom
+                </span>
+              </div>
+            </div>
+            <div x-show="!detailHistory.length" class="text-center text-gray-400 py-12">
+              No history yet. Run <strong>▶ Snapshot</strong> to record data or <strong>⬇ Backfill</strong> for historical data.
+            </div>
+            <div id="history-chart" style="height:440px;" x-show="detailHistory.length"></div>
+          </div>
+        </div>
+      </div>
+
+    </main>
+  </div>
+</div>
+</body>
+</html>

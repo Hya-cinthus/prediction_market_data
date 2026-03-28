@@ -1,0 +1,24 @@
+# Python
+.venv/
+__pycache__/
+*.pyc
+*.pyo
+.Python
+*.egg-info/
+dist/
+build/
+
+# Database (large file, not version-controlled)
+data/
+
+# Logs
+logs/
+
+# Environment secrets
+.env
+.env.local
+
+# IDE
+.idea/
+.vscode/
+*.swp
