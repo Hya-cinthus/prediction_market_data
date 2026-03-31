@@ -10,6 +10,7 @@ build/
 
 # Database (large file, not version-controlled)
 data/
+!data/merger_acquisition_tickers.csv
 
 # Logs
 logs/
